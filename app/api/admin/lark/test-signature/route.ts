@@ -1,65 +1,50 @@
-import { open, mkdir } from "node:fs/promises";
-import { createHash,timingSafeEqual } from "node:crypto";
-import { noStore } from "../../_auth";
-import { larkAccessToken } from "../_tokens";
+import {open,mkdir} from "node:fs/promises";
+import {createHash,timingSafeEqual} from "node:crypto";
+import {noStore} from "../../_auth";
+import {larkAccessToken} from "../_tokens";
+import {eml} from "../scheduled/route";
+
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
 const FROM="sales@aidigitalprime.co.uk",TO="andreiacalinescu@gmail.com";
-const bannerUrl="https://d2ol7oe51mr4n9.cloudfront.net/user_3LJoSTMyomjJ6AKq0N0Yy00mBQl/bce4f86d-6ef9-4a11-a637-aea8e036bfdd.jpg";
+const SUBJECT="What could a missed call cost?";
+const BODY=[
+"Hi Tracelio team,",
+"I'm Andrei, the founder and CEO of AI Digital Prime.",
+"I started AI Digital Prime in 2026 with a simple belief: small businesses shouldn't have to choose between looking after the customer in front of them and answering the next potential customer calling.",
+"Imagine your team is busy helping a customer with a vehicle tracking installation. Another caller gets in touch to ask about fitting a tracker or protecting their vehicle, but everyone is occupied. That enquiry could represent someone ready to buy — and if they can't reach anyone, they might simply call another provider.",
+"Our mission is to help local businesses protect opportunities like these, make it easier for customers to reach them, and give teams more time to focus on what they do best.",
+"We'd love to offer you the first month free to try our AI receptionist, including 50 call minutes, plus 50% off the setup fee.",
+"If you'd like to see what this could mean for your business, simply reply to this email and we can arrange a 15-minute Zoom meeting with our team. We'll show you a live example of how calls can be handled, how enquiries can be captured, and how this could fit around your opening hours and the way you work. You'll be able to ask questions and decide whether it's a good fit — no pressure or obligation."
+].join("\n\n");
 function allowed(req:Request){
  const secret=process.env.AIDP_CRM_BRIDGE_SECRET||"",auth=req.headers.get("authorization")||"";
  return secret.length>=40&&auth.startsWith("Bearer ")&&timingSafeEqual(createHash("sha256").update(secret).digest(),createHash("sha256").update(auth.slice(7)).digest());
 }
-const fold=(s:string)=>Buffer.from(s.replace(/\r?\n/g,"\r\n"),"utf8").toString("base64").match(/.{1,76}/g)?.join("\r\n")||"";
 async function larkPost(token:string,path:string,data:Record<string,unknown>){
  const r=await fetch("https://open.larksuite.com/open-apis/mail/v1/user_mailboxes/"+encodeURIComponent(FROM)+path,{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json; charset=utf-8"},body:JSON.stringify(data),signal:AbortSignal.timeout(25000)});
  const j=await r.json() as {code?:number;msg?:string;data?:Record<string,unknown>};
  if(!r.ok||j.code!==0)throw Error("Lark API error "+r.status+" code "+String(j.code)+" "+String(j.msg).slice(0,150));
  return j.data||{};
 }
-async function makeMime(){
- const resp=await fetch(bannerUrl,{signal:AbortSignal.timeout(12000),cache:"no-store"});
- if(!resp.ok)throw Error("Signature banner fetch failed: HTTP "+resp.status);
- const jpeg=Buffer.from(await resp.arrayBuffer());
- if(jpeg.length<50_000||jpeg.length>1_000_000||jpeg[0]!==255||jpeg[1]!==216||jpeg[2]!==255)throw Error("Invalid or incomplete signature banner");
- const paragraphs=["Hi there,","I'm Andrei, the founder and CEO of AI Digital Prime.","I founded the company in 2026 with a simple mission: to help local and small businesses attract more customers, focus on what they do best, and leave phone calls to our AI receptionist.","For a business like yours, it can answer customer questions, take enquiries and transfer calls to your team. There are over 20 voices to choose from, and it can handle appointments when connected to a suitable calendar.","We're offering the first month free with 50 call minutes to test the service, plus 50% off the setup fee.","Simply reply to this email to arrange a 15-minute Zoom meeting where I'll personally demonstrate how our AI receptionist works."];
- const escape=(s:string)=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
- const html="<html><body style=\"background:#fff;color:#222;font:15px Arial,sans-serif;padding:12px;max-width:650px\">"+paragraphs.map(x=>"<p style=\"margin:0 0 16px;line-height:1.55\">"+escape(x)+"</p>").join("")+"<div style=\"font:15px Arial,sans-serif;line-height:1.6;margin-top:20px\">Kind Regards,<br>Andrei Calinescu<br>founder | AI Digital Prime</div><p><a href=\"https://aidigitalprime.co.uk\"><img src=\"cid:aidp-original-signature-banner\" alt=\"AI Digital Prime — Every enquiry deserves an answer\" width=\"580\" height=\"145\" style=\"width:100%;max-width:580px;height:auto;border:0;display:block\"></a></p><p style=\"font:12px Arial,sans-serif;color:#666;margin-top:15px\">If you prefer no further marketing emails, reply unsubscribe.</p></body></html>";
- const plain=paragraphs.join("\n\n")+"\n\nKind Regards,\nAndrei Calinescu\nfounder | AI Digital Prime\nhttps://aidigitalprime.co.uk\n\nIf you prefer no further marketing emails, reply unsubscribe.";
- const boundary="aidp-gmail-test-cid-20261129",alt=boundary+"-alternative";
- const raw=[
- "From: Andrei Calinescu | AI Digital Prime <"+FROM+">","To: <"+TO+">",
- "Subject: AI Digital Prime - receptionist demonstration","MIME-Version: 1.0",
- 'Content-Type: multipart/related; boundary="'+boundary+'"; type="multipart/alternative"',"",
- "--"+boundary,'Content-Type: multipart/alternative; boundary="'+alt+'"',"",
- "--"+alt,"Content-Type: text/plain; charset=UTF-8","Content-Transfer-Encoding: base64","",fold(plain),
- "--"+alt,"Content-Type: text/html; charset=UTF-8","Content-Transfer-Encoding: base64","",fold(html),
- "--"+alt+"--",
- "--"+boundary,'Content-Type: image/jpeg; name="ai-digital-prime-banner.jpg"',
- "Content-Transfer-Encoding: base64","Content-ID: <aidp-original-signature-banner>",
- 'Content-Disposition: inline; filename="ai-digital-prime-banner.jpg"',"",
- jpeg.toString("base64").match(/.{1,76}/g)?.join("\r\n")||"",
- "--"+boundary+"--",""
- ].join("\r\n");
- return Buffer.from(raw,"utf8").toString("base64url");
-}
 export async function GET(req:Request){
- if(!allowed(req))return noStore({error:"Not authorized"},401);
- return noStore({ok:true,recipient:TO,bannerBytes:96471,sendEnabled:process.env.LARK_SEND_ENABLED==="true"});
+ if(!allowed(req))return noStore({error:"Not authorised"},401);
+ return noStore({ok:true,to:TO,subject:SUBJECT,bulkSendEnabled:process.env.LARK_SEND_ENABLED==="true",renderer:"live-outreach-html",preview:BODY.slice(0,200)});
 }
 export async function POST(req:Request){
- if(!allowed(req))return noStore({error:"Not authorized"},401);
- if(req.headers.get("x-aidp-one-test")!=="Tracelio-email-signature-test")return noStore({error:"Explicit single-test header missing"},400);
+ if(!allowed(req))return noStore({error:"Not authorised"},401);
+ if(req.headers.get("x-aidp-one-test")!=="gmail-results-design-20261129")return noStore({error:"One-test approval header required"},400);
+ const root=process.env.AIDP_USAGE_DATA_DIR||"/data/aidp-usage";
  try{
-  const markerDir=process.env.AIDP_USAGE_DATA_DIR||"/data/aidp-usage";
-  await mkdir(markerDir,{recursive:true});
-  try{ const claim=await open(markerDir+"/signature-test-gmail-20261129-one-time.claim","wx",0o600); await claim.close(); }
-  catch(e){ if((e as NodeJS.ErrnoException).code==="EEXIST")return noStore({ok:false,error:"Single test already attempted. Cannot send twice."},409); throw e; }
-  const token=await larkAccessToken(),draft=await larkPost(token,"/drafts",{raw:await makeMime()});
+  await mkdir(root,{recursive:true});
+  try{const claim=await open(root+"/gmail-results-design-20261129-one-time.claim","wx",0o600);await claim.close();}
+  catch(e){if((e as NodeJS.ErrnoException).code==="EEXIST")return noStore({ok:false,error:"Already attempted; duplicate send blocked"},409);throw e;}
+  const raw=await eml(TO,SUBJECT,BODY,"https://aidigitalprime.co.uk/outreach/unsubscribe","AI Receptionist");
+  const token=await larkAccessToken(),draft=await larkPost(token,"/drafts",{raw});
   const id=String((draft.draft as {id?:string}|undefined)?.id||draft.draft_id||"");
-  if(!id)throw Error("Lark did not return draft ID; nothing was sent");
+  if(!id)throw Error("Draft ID missing; no send confirmed");
   const sent=await larkPost(token,"/drafts/"+encodeURIComponent(id)+"/send",{});
-  if(typeof sent.message_id!=="string"||!sent.message_id)throw Error("Lark did not confirm send");
-  return noStore({ok:true,to:TO,sent:true,messageId:sent.message_id,signatureBanner:true});
+  if(typeof sent.message_id!=="string"||!sent.message_id)throw Error("Send not confirmed by Lark; check Sent before retrying");
+  return noStore({ok:true,to:TO,subject:SUBJECT,messageId:sent.message_id,sent:true,design:"current branded outcome-based campaign"});
  }catch(e){return noStore({ok:false,error:String(e instanceof Error?e.message:e)},503)}
 }
