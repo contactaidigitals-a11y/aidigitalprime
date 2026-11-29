@@ -32,7 +32,7 @@ function base64lines(value:string){
 function escapeHtml(value:string){
  return value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 }
-async function eml(to:string,subject:string,body:string,unsubscribeUrl:string,service:string){
+export async function eml(to:string,subject:string,body:string,unsubscribeUrl:string,service:string){
  // Embed the complete original branded JPG as a genuine inline MIME part.
  // Externally hosted-only images may be hidden by recipients' privacy settings.
  const imageResponse=await fetch(BANNER_URL,{signal:AbortSignal.timeout(12000),cache:"no-store"});
