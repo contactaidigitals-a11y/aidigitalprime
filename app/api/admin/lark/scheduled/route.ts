@@ -170,14 +170,18 @@ async function larkPost(path:string,token:string,body:Record<string,unknown>){
 export async function POST(req:Request){
  if(!safeKey(req.headers.get("authorization")||""))return noStore({error:"Not authorised"},401);
  const now=new Date(),{hour,minute}=timeUK(now);
- if(hour<9||hour>=11)return noStore({ok:true,skipped:"Outside 09:00-11:00 Europe/London"});
+ const date=dayUK(now),minutes=hour*60+minute;
+ // Start Monday 30 November at 09:30 local UK time; 15 ten-minute slots each business day.
+ if(date<"2026-11-30")return noStore({ok:true,skipped:"Campaign begins 2026-11-30 at 09:30 Europe/London"});
+ if(minutes<570||minutes>=720)return noStore({ok:true,skipped:"Outside 09:30-12:00 Europe/London"});
  if(running)return noStore({ok:true,skipped:"Another batch is running"});
  running=true;
  try{
-  const date=dayUK(now),slot=(hour-9)*6+Math.floor(minute/10);
+  const slot=Math.floor((minutes-570)/10);
+  const target=Math.min(150,(slot+1)*10);
   const leads=await readProspects();
   const attemptedToday=leads.filter(p=>p.history.some(h=>h.action==="lark-draft"&&dayUK(new Date(h.at))===date)).length;
-  const limit=Math.min(12,Math.max(0,Math.floor((slot+1)*100/12)-attemptedToday));
+  const limit=Math.max(0,target-attemptedToday);
   const valid=leads.filter(p=>!["contacted","replied","interested","meeting","not-interested","suppressed"].includes(p.status)&&
     p.permission!=="do-not-contact"&&validEmail(p.email)&&
     !p.lastContactAt&&!p.history.some(h=>["unsubscribed","lark-draft","lark-sent","manual-sent","email-sent"].includes(h.action))&&
@@ -203,23 +207,23 @@ export async function POST(req:Request){
     }catch{errors++;}
    }
   }
-  // Send is deliberately off until the missing Lark send scope has been approved,
-  // mailbox access re-authorised and LARK_SEND_ENABLED explicitly set to "true".
+  // Sending remains controlled by the operator-approved LARK_SEND_ENABLED flag.
   if(process.env.LARK_SEND_ENABLED==="true"){
    const current=await readProspects();
    const alreadySentToday=current.filter(p=>p.history.some(h=>h.action==="lark-sent"&&dayUK(new Date(h.at))===date)).length;
-   const sendQuota=Math.min(12,Math.max(0,Math.floor((slot+1)*100/12)-alreadySentToday));
+   const sendQuota=Math.max(0,target-alreadySentToday);
    const toSend=current.filter(p=>((p.permission==="consented"&&Boolean(p.consentEvidence))||
     (p.permission==="corporate-reviewed"&&["ltd","llp"].includes(p.businessType)&&Boolean(p.companyNumber))||
     (p.permission==="owner-reviewed"&&p.source.startsWith("Public CRM — daily-leads:")))&&
     !["suppressed","contacted","replied","interested","meeting","not-interested"].includes(p.status)&&
     !p.history.some(h=>["unsubscribed","lark-sent","email-sent","manual-sent"].includes(h.action))&&
-    p.history.some(h=>h.action==="lark-draft"&&h.note.includes("Unsubscribe link included")));
+    p.history.some(h=>h.action==="lark-draft"&&dayUK(new Date(h.at))===date&&h.note.includes("Unsubscribe link included")));
    for(const lead of toSend.slice(0,sendQuota)){
-    if(timeUK(new Date()).hour>=11)break;
+    const currentUK=timeUK(new Date());
+    if(currentUK.hour*60+currentUK.minute>=720)break;
     const fresh=(await readProspects()).find(p=>p.id===lead.id);
     if(!fresh||fresh.permission==="do-not-contact"||fresh.status==="suppressed"||fresh.history.some(h=>h.action==="unsubscribed"))continue;
-    const event=[...lead.history].reverse().find(h=>h.action==="lark-draft");
+    const event=[...lead.history].reverse().find(h=>h.action==="lark-draft"&&dayUK(new Date(h.at))===date);
     const draftId=event?.note.match(/draft ID: ([^)]+)\)/)?.[1];
     if(!draftId)continue;
     try{
@@ -230,7 +234,7 @@ export async function POST(req:Request){
     }catch{errors++;}
    }
   }
-  return noStore({ok:true,date,slot,goal:100,drafted,sent,errors,automaticSending:process.env.LARK_SEND_ENABLED==="true",eligibleBeforeBatch:valid.length});
+  return noStore({ok:true,date,slot,goal:150,dailyTargetNow:target,drafted,sent,errors,automaticSending:process.env.LARK_SEND_ENABLED==="true",eligibleBeforeBatch:valid.length});
  }catch(e){return noStore({error:e instanceof Error?e.message:"Scheduled outreach failed"},503);}
  finally{running=false;}
 }
