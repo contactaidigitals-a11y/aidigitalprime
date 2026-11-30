@@ -276,12 +276,14 @@ export async function recordLarkDraft(id:string,draftId:string):Promise<void>{
 }
 
 
-/** Durable scheduled campaign update. Recording lark-draft prevents future duplicate selection. */
+/** Durable scheduled campaign update. One fresh draft per lead per UK day; never redraft a sent lead. */
 export async function recordScheduledLarkDraft(id:string,draftId:string,subject:string,body:string):Promise<void>{
  await serial(async()=>{
   const leads=await readProspects(),lead=leads.find(x=>x.id===id);
   if(!lead)throw Error("Lead not found");
-  if(lead.history.some(h=>h.action==="lark-draft"))return;
+  const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Europe/London",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+  if(lead.history.some(h=>h.action==="lark-draft"&&new Intl.DateTimeFormat("en-CA",{timeZone:"Europe/London",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(h.at))===today))return;
+  if(lead.lastContactAt||lead.history.some(h=>["lark-sent","email-sent","manual-sent"].includes(h.action)))throw Error("Lead already contacted");
   if(lead.status==="suppressed"||lead.permission==="do-not-contact"||lead.history.some(h=>h.action==="unsubscribed"))
    throw Error("Lead suppressed");
   const at=new Date().toISOString();
