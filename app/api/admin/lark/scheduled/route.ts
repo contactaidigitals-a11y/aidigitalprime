@@ -182,9 +182,11 @@ export async function POST(req:Request){
   const leads=await readProspects();
   const attemptedToday=leads.filter(p=>p.history.some(h=>h.action==="lark-draft"&&dayUK(new Date(h.at))===date)).length;
   const limit=Math.max(0,target-attemptedToday);
-  const valid=leads.filter(p=>!["contacted","replied","interested","meeting","not-interested","suppressed"].includes(p.status)&&
+  const hasDraftToday=(p:typeof leads[number])=>p.history.some(h=>h.action==="lark-draft"&&dayUK(new Date(h.at))===date);
+  const approved=(p:typeof leads[number])=>(p.permission==="consented"&&Boolean(p.consentEvidence))||(p.permission==="corporate-reviewed"&&["ltd","llp"].includes(p.businessType)&&Boolean(p.companyNumber))||(p.permission==="owner-reviewed"&&p.source.startsWith("Public CRM — daily-leads:"));
+  const valid=leads.filter(p=>approved(p)&&!hasDraftToday(p)&&!["contacted","replied","interested","meeting","not-interested","suppressed"].includes(p.status)&&
     p.permission!=="do-not-contact"&&validEmail(p.email)&&
-    !p.lastContactAt&&!p.history.some(h=>["unsubscribed","lark-draft","lark-sent","manual-sent","email-sent"].includes(h.action))&&
+    !p.lastContactAt&&!p.history.some(h=>["unsubscribed","lark-sent","manual-sent","email-sent"].includes(h.action))&&
     (p.permission!=="consented"||Boolean(p.consentEvidence)));
   let drafted=0,sent=0,errors=0;
   const token=await larkAccessToken();
@@ -196,8 +198,8 @@ export async function POST(req:Request){
      const lead=selected.find(p=>p.id===draft.id);
      if(!lead)continue;
      const latest=(await readProspects()).find(p=>p.id===lead.id);
-     if(!latest||latest.status==="suppressed"||latest.permission==="do-not-contact"||
-        latest.history.some(h=>["unsubscribed","lark-draft","lark-sent"].includes(h.action)))continue;
+     if(!latest||!approved(latest)||hasDraftToday(latest)||latest.lastContactAt||["suppressed","contacted","replied","interested","meeting","not-interested"].includes(latest.status)||
+        latest.history.some(h=>["unsubscribed","lark-sent","manual-sent","email-sent"].includes(h.action)))continue;
      const unsubscribeUrl="https://aidigitalprime.co.uk/outreach/unsubscribe?token="+encodeURIComponent(lead.unsubscribeToken);
      const saved=await larkPost("/drafts",token,{raw:await eml(lead.email,draft.subject,draft.body,unsubscribeUrl,lead.service)});
      const draftId=saved.draft?.id||saved.draft_id;
@@ -222,7 +224,7 @@ export async function POST(req:Request){
     const currentUK=timeUK(new Date());
     if(currentUK.hour*60+currentUK.minute>=720)break;
     const fresh=(await readProspects()).find(p=>p.id===lead.id);
-    if(!fresh||fresh.permission==="do-not-contact"||fresh.status==="suppressed"||fresh.history.some(h=>h.action==="unsubscribed"))continue;
+    if(!fresh||!approved(fresh)||fresh.lastContactAt||["suppressed","contacted","replied","interested","meeting","not-interested"].includes(fresh.status)||fresh.history.some(h=>["unsubscribed","lark-sent","manual-sent","email-sent"].includes(h.action)))continue;
     const event=[...lead.history].reverse().find(h=>h.action==="lark-draft"&&dayUK(new Date(h.at))===date);
     const draftId=event?.note.match(/draft ID: ([^)]+)\)/)?.[1];
     if(!draftId)continue;
