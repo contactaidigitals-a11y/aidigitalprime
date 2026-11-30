@@ -163,9 +163,19 @@ async function larkPost(path:string,token:string,body:Record<string,unknown>){
   method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},
   body:JSON.stringify(body),signal:AbortSignal.timeout(15000)
  });
- const result=await response.json() as {code?:number;data?:{draft?:{id?:string};draft_id?:string;message_id?:string;automation_send_disable?:unknown}};
+ const result=await response.json() as {code?:number;data?:{draft?:{id?:string};draft_id?:string;message_id?:string;automation_send_disable?:unknown;automation_send_disable_reason?:unknown;automation_send_disable_reference?:unknown}};
  if(!response.ok||result.code!==0)throw Error("Lark API rejected request ("+String(result.code??response.status)+")");
  return result.data||{};
+}
+async function auditSendStatus(token:string,messageId:string){
+ try{
+  const response=await fetch("https://open.larksuite.com/open-apis/mail/v1/user_mailboxes/"+encodeURIComponent(MAILBOX)+"/messages/"+encodeURIComponent(messageId)+"/send_status",{headers:{"Authorization":"Bearer "+token},signal:AbortSignal.timeout(8000)});
+  const result=await response.json();
+  const statuses:number[]=[];
+  function scan(v:unknown){if(!v||typeof v!=="object")return;for(const [k,x] of Object.entries(v)){if(/^(status|send_status|delivery_status)$/.test(k)&&typeof x==="number")statuses.push(x);else if(typeof x==="object")scan(x);}}
+  scan(result.data);
+  return {http:response.status,code:result.code,statuses};
+ }catch{return {http:0,code:null,statuses:[]};}
 }
 export async function POST(req:Request){
  if(!safeKey(req.headers.get("authorization")||""))return noStore({error:"Not authorised"},401);
@@ -190,6 +200,10 @@ export async function POST(req:Request){
     (p.permission!=="consented"||Boolean(p.consentEvidence)));
   let drafted=0,sent=0,errors=0;
   const token=await larkAccessToken();
+  const auditIds=leads.flatMap(p=>p.history.filter(h=>h.action==="lark-sent"&&dayUK(new Date(h.at))===date).map(h=>h.note.match(/message ID: (.+)$/)?.[1])).filter((x):x is string=>Boolean(x));
+  const audited=await Promise.all([...new Set(auditIds)].slice(0,15).map(id=>auditSendStatus(token,id)));
+  if(audited.length)console.log("LARK_DELIVERY_AUDIT "+JSON.stringify(audited));
+
   if(limit>0&&valid.length){
    const selected=valid.slice(0,limit);
    const aiDrafts=await writeAI(selected);
@@ -230,13 +244,13 @@ export async function POST(req:Request){
     if(!draftId)continue;
     try{
      const result=await larkPost("/drafts/"+encodeURIComponent(draftId)+"/send",token,{});
-     if(result.automation_send_disable)continue;
-     if(result.message_id){await recordScheduledLarkSend(lead.id,result.message_id);sent++;}
+     if(result.automation_send_disable||result.automation_send_disable_reason||result.automation_send_disable_reference){console.warn("LARK_AUTOMATION_SEND_BLOCKED "+JSON.stringify({reason:result.automation_send_disable_reason||"blocked by mailbox settings"}));errors++;break;}
+     if(result.message_id){await recordScheduledLarkSend(lead.id,result.message_id);sent++;console.log("LARK_NEW_SEND_STATUS "+JSON.stringify(await auditSendStatus(token,result.message_id)));}
      else errors++;
     }catch{errors++;}
    }
   }
-  return noStore({ok:true,date,slot,goal:150,dailyTargetNow:target,drafted,sent,errors,automaticSending:process.env.LARK_SEND_ENABLED==="true",eligibleBeforeBatch:valid.length});
+  return noStore({ok:true,date,slot,goal:150,dailyTargetNow:target,drafted,sent,errors,automaticSending:process.env.LARK_SEND_ENABLED==="true",eligibleBeforeBatch:valid.length,deliveryAudit:audited});
  }catch(e){return noStore({error:e instanceof Error?e.message:"Scheduled outreach failed"},503);}
  finally{running=false;}
 }
